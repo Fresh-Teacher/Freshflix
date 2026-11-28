@@ -34,3 +34,8 @@ use the editor.
 - Keep destination-generated Cloud integration files and credentials, never copy environment files from imported source; each project has separate service bindings.
 - Retain the existing Vidstack player and catalog logic when making import repairs; preserving the source avoids unintended playback changes.
 - Use manifest-only home-screen support without a service worker unless offline use is explicitly requested; this prevents stale preview caches.
+
+## Static hosting
+- Keep GitHub Pages configuration separate from the normal Lovable build so static deployment cannot alter the preview or player.
+- Pages replaces the catalog transport only and calls the published public movie-data endpoint; never bundle TMDB credentials into browser assets.
+- Prepare the generated SPA shell as index.html and 404.html, and rewrite the install manifest for the repository base path so direct links and home-screen installation stay within the Pages site.

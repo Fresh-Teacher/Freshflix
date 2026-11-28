@@ -18,6 +18,7 @@ import { Route as WatchlistRouteImport } from './routes/watchlist'
 import { Route as CategorySlugRouteImport } from './routes/category.$slug'
 import { Route as MovieIdRouteImport } from './routes/movie.$id'
 import { Route as TvIdRouteImport } from './routes/tv.$id'
+import { Route as ApiPublicMovieDataRouteImport } from './routes/api/public/movie-data'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -64,6 +65,11 @@ const TvIdRoute = TvIdRouteImport.update({
   path: '/tv/$id',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiPublicMovieDataRoute = ApiPublicMovieDataRouteImport.update({
+  id: '/api/public/movie-data',
+  path: '/api/public/movie-data',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -75,6 +81,7 @@ export interface FileRoutesByFullPath {
   '/category/$slug': typeof CategorySlugRoute
   '/movie/$id': typeof MovieIdRoute
   '/tv/$id': typeof TvIdRoute
+  '/api/public/movie-data': typeof ApiPublicMovieDataRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -86,6 +93,7 @@ export interface FileRoutesByTo {
   '/category/$slug': typeof CategorySlugRoute
   '/movie/$id': typeof MovieIdRoute
   '/tv/$id': typeof TvIdRoute
+  '/api/public/movie-data': typeof ApiPublicMovieDataRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -98,6 +106,7 @@ export interface FileRoutesById {
   '/category/$slug': typeof CategorySlugRoute
   '/movie/$id': typeof MovieIdRoute
   '/tv/$id': typeof TvIdRoute
+  '/api/public/movie-data': typeof ApiPublicMovieDataRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -111,6 +120,7 @@ export interface FileRouteTypes {
     | '/category/$slug'
     | '/movie/$id'
     | '/tv/$id'
+    | '/api/public/movie-data'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -122,6 +132,7 @@ export interface FileRouteTypes {
     | '/category/$slug'
     | '/movie/$id'
     | '/tv/$id'
+    | '/api/public/movie-data'
   id:
     | '__root__'
     | '/'
@@ -133,6 +144,7 @@ export interface FileRouteTypes {
     | '/category/$slug'
     | '/movie/$id'
     | '/tv/$id'
+    | '/api/public/movie-data'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -145,6 +157,7 @@ export interface RootRouteChildren {
   CategorySlugRoute: typeof CategorySlugRoute
   MovieIdRoute: typeof MovieIdRoute
   TvIdRoute: typeof TvIdRoute
+  ApiPublicMovieDataRoute: typeof ApiPublicMovieDataRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -212,6 +225,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof TvIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/public/movie-data': {
+      id: '/api/public/movie-data'
+      path: '/api/public/movie-data'
+      fullPath: '/api/public/movie-data'
+      preLoaderRoute: typeof ApiPublicMovieDataRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -225,6 +245,7 @@ const rootRouteChildren: RootRouteChildren = {
   CategorySlugRoute: CategorySlugRoute,
   MovieIdRoute: MovieIdRoute,
   TvIdRoute: TvIdRoute,
+  ApiPublicMovieDataRoute: ApiPublicMovieDataRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
