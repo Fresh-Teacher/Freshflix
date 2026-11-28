@@ -5,7 +5,7 @@
 - [x] Add and verify manifest-only Freshflix home-screen installation support; offline use was not requested.
 
 ## GitHub Pages deployment
-- [ ] Add automatic Pages deployment, correct repository base path, and static fallback preparation.
-- [ ] Keep TMDB credentials private using the live Freshflix data service.
-- [ ] Verify deployment tooling and enable GitHub Pages.
-- [ ] Complete live deployment after Freshflix is published and FRESHFLIX_API_ORIGIN is configured in GitHub.
+- [x] Add automatic Pages deployment, correct repository base path, and static fallback preparation.
+- [x] Keep TMDB credentials private using the Freshflix data service; real movie responses verified in preview.
+- [x] Verify preparation tests, catalog safety and mobile search/detail flow; enable GitHub Pages using Actions.
+- [ ] Complete live deployment — blocked until the owner publishes Freshflix in Lovable and adds the published origin as the GitHub Actions variable FRESHFLIX_API_ORIGIN; the static production build must then pass in GitHub Actions.
