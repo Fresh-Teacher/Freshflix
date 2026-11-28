@@ -221,9 +221,44 @@ body { font-family: var(--font-sans); }
   0%, 100% { transform: translateY(calc(1px + var(--nudge, 0px))); }
   50% { transform: translateY(calc(-4px + var(--nudge, 0px))); }
 }
+/*
+ * Side panel (navigation drawer). One composited transform per state, so opening and
+ * collapsing glide instead of fighting a transform transition. --sheet-x/--sheet-y are
+ * set per side by the sheet variants in src/components/ui/sheet.tsx.
+ */
+.sheet-panel {
+  transform: translate3d(0, 0, 0);
+  will-change: transform;
+  backface-visibility: hidden;
+}
+.sheet-panel[data-state="open"] {
+  animation: sheet-panel-in .38s cubic-bezier(.32, .72, 0, 1) both;
+}
+.sheet-panel[data-state="closed"] {
+  animation: sheet-panel-out .26s cubic-bezier(.4, 0, 1, 1) both;
+}
+@keyframes sheet-panel-in {
+  from { opacity: .7; transform: translate3d(var(--sheet-x, -100%), var(--sheet-y, 0%), 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+@keyframes sheet-panel-out {
+  from { opacity: 1; transform: translate3d(0, 0, 0); }
+  to { opacity: 0; transform: translate3d(var(--sheet-x, -100%), var(--sheet-y, 0%), 0); }
+}
+.sheet-overlay[data-state="open"] {
+  animation: sheet-overlay-in .38s cubic-bezier(.32, .72, 0, 1) both;
+}
+.sheet-overlay[data-state="closed"] {
+  animation: sheet-overlay-out .26s cubic-bezier(.4, 0, 1, 1) both;
+}
+@keyframes sheet-overlay-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes sheet-overlay-out { from { opacity: 1; } to { opacity: 0; } }
+
 @media (prefers-reduced-motion: reduce) {
   .scroll-top-arrow { animation: none; }
   .scroll-top-button { transition: none; }
+  .sheet-panel[data-state="open"], .sheet-panel[data-state="closed"],
+  .sheet-overlay[data-state="open"], .sheet-overlay[data-state="closed"] { animation: none; }
 }
 
 @utility feed-cell { content-visibility: auto; contain-intrinsic-size: auto 220px; }
