@@ -1,0 +1,392 @@
+import { createServerFn } from "@tanstack/react-start";
+import { z } from "zod";
+import { TtlCache } from "./ttl-cache";
+import {
+  catalogKey,
+  cleanLugandaTitle,
+  getFeaturedLugandaCatalog,
+  getRotatingVjPicks,
+  getVjCatalog,
+  rotationSeed,
+  seededRandom,
+  listVjs,
+  type LugandaMovie,
+} from "./luganda-movies";
+import { GENRES, getAllCategories, getCategoryBySlug } from "./categories";
+
+export type MediaKind = "movie" | "tv";
+export type MediaCardData = {
+  id: number;
+  kind: MediaKind;
+  title: string;
+  poster: string | null;
+  backdrop: string | null;
+  year: string;
+  rating: number;
+  overview: string;
+  lugandaVj?: string;
+  genreIds?: number[];
+  popularity?: number;
+};
+export type MediaDetail = MediaCardData & {
+  genres: string[];
+  runtime: string;
+  tagline: string;
+  trailerKey: string | null;
+  cast: { name: string; character: string; photo: string | null }[];
+  similar: MediaCardData[];
+};
+
+const IMG = "https://image.tmdb.org/t/p/";
+
+const responseCache = new TtlCache<any>(600_000, 600);
+
+async function tmdb(path: string, params: Record<string, string> = {}) {
+  const cacheKey = JSON.stringify([path, Object.entries(params).sort(([a], [b]) => a.localeCompare(b))]);
+  const cached = responseCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+  const key = process.env["TMDB_API_KEY"];
+  if (!key) throw new Error("Movie data key is missing");
+  const url = new URL(`https://api.themoviedb.org/3${path}`);
+  for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
+  const headers: Record<string, string> = { accept: "application/json" };
+  if (key.length > 40) headers["Authorization"] = `Bearer ${key}`;
+  else url.searchParams.set("api_key", key);
+  const res = await fetch(url, { headers });
+  if (!res.ok) throw new Error(`Movie data request failed (${res.status})`);
+  const value = await res.json();
+  responseCache.set(cacheKey, value);
+  return value as any;
+}
+
+function toCard(r: any, fallback?: MediaKind): MediaCardData | null {
+  const kind: MediaKind = r.media_type === "tv" || r.media_type === "movie" ? r.media_type : (fallback ?? "movie");
+  if (r.media_type === "person") return null;
+  return {
+    id: r.id,
+    kind,
+    title: r.title ?? r.name ?? "Untitled",
+    poster: r.poster_path ? `${IMG}w342${r.poster_path}` : null,
+    backdrop: r.backdrop_path ? `${IMG}w1280${r.backdrop_path}` : null,
+    year: (r.release_date ?? r.first_air_date ?? "").slice(0, 4),
+    rating: Math.round((r.vote_average ?? 0) * 10) / 10,
+    overview: r.overview ?? "",
+    popularity: r.popularity ?? 0,
+    genreIds: r.genre_ids ?? (r.genres ?? []).map((genre: { id: number }) => genre.id),
+  };
+}
+const cards = (list: any[], k?: MediaKind) =>
+  list.map((r) => toCard(r, k)).filter((x): x is MediaCardData => !!x);
+
+const lugandaTmdbCache = new TtlCache<MediaCardData | null>(600_000, 1500);
+
+async function resolveOneLuganda(entry: LugandaMovie): Promise<MediaCardData | null> {
+  const key = catalogKey(entry);
+  const cached = lugandaTmdbCache.get(key);
+  if (cached !== undefined) {
+    return cached ? { ...cached, lugandaVj: entry.vj } : null;
+  }
+  const query = cleanLugandaTitle(entry.title);
+  if (!query) return null;
+  try {
+    let res = await tmdb("/search/movie", {
+      query,
+      year: String(entry.year),
+      include_adult: "false",
+    });
+    let hits: any[] = res.results ?? [];
+    if (hits.length === 0) {
+      res = await tmdb("/search/movie", { query, include_adult: "false" });
+      hits = (res.results ?? []).filter((h: any) => {
+        const y = Number.parseInt((h.release_date ?? "").slice(0, 4), 10);
+        return !Number.isFinite(y) || Math.abs(y - entry.year) <= 2;
+      });
+    }
+    const best =
+      hits.find((h) => h.backdrop_path) ?? hits.find((h) => h.poster_path) ?? hits[0] ?? null;
+    const card = best ? toCard(best, "movie") : null;
+    lugandaTmdbCache.set(key, card);
+    return card ? { ...card, lugandaVj: entry.vj } : null;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveLugandaBatch(entries: LugandaMovie[]): Promise<MediaCardData[]> {
+  const out: MediaCardData[] = [];
+  const seenIds = new Set<number>();
+  for (let i = 0; i < entries.length; i += 6) {
+    const resolved = await Promise.all(entries.slice(i, i + 6).map(resolveOneLuganda));
+    for (const card of resolved) {
+      if (!card || seenIds.has(card.id)) continue;
+      seenIds.add(card.id);
+      out.push(card);
+    }
+  }
+  return out;
+}
+
+// Resolve catalog entries with at most 6 upstream requests in flight. Only settled
+// values are cached globally (never pending promises), so requests stay isolated.
+async function resolveEntries(entries: LugandaMovie[]): Promise<Map<string, MediaCardData>> {
+  const out = new Map<string, MediaCardData>();
+  const unique = [...new Map(entries.map((e) => [catalogKey(e), e])).values()];
+  for (let i = 0; i < unique.length; i += 6) {
+    const chunk = unique.slice(i, i + 6);
+    const resolved = await Promise.all(chunk.map(resolveOneLuganda));
+    chunk.forEach((entry, j) => {
+      const card = resolved[j];
+      if (card) out.set(catalogKey(entry), card);
+    });
+  }
+  return out;
+}
+
+function translatedGenreItems(index: Map<string, MediaCardData>, genreId: number, entries: LugandaMovie[]) {
+  const seen = new Set<number>();
+  return entries.flatMap((entry) => {
+    const card = index.get(catalogKey(entry)) ?? lugandaTmdbCache.get(catalogKey(entry));
+    if (!card?.genreIds?.includes(genreId) || seen.has(card.id)) return [];
+    seen.add(card.id);
+    return [card];
+  });
+}
+
+const GENRE_SCAN_PAGE = 24;
+const GENRE_SCAN_BUDGET = 480;
+type GenreScan = { matches: MediaCardData[]; cursor: number; done: boolean };
+const genreScanCache = new TtlCache<GenreScan>(3_600_000, 64);
+
+/** Scan the catalog forward until `want` genre matches exist (or it ends); settled progress is cached per genre. */
+async function scanGenreMatches(genreId: number, want: number): Promise<GenreScan> {
+  const key = String(genreId);
+  const prev = genreScanCache.get(key);
+  const state: GenreScan = prev ? { matches: [...prev.matches], cursor: prev.cursor, done: prev.done } : { matches: [], cursor: 0, done: false };
+  const seen = new Set(state.matches.map((m) => m.id));
+  let scanned = 0;
+  while (!state.done && state.matches.length < want && scanned < GENRE_SCAN_BUDGET) {
+    const { items: entries, hasMore } = getVjCatalog("all", state.cursor, GENRE_SCAN_PAGE);
+    const index = await resolveEntries(entries);
+    for (const card of translatedGenreItems(index, genreId, entries)) {
+      if (seen.has(card.id)) continue;
+      seen.add(card.id);
+      state.matches.push(card);
+    }
+    state.cursor += entries.length;
+    scanned += entries.length;
+    if (!hasMore || entries.length === 0) state.done = true;
+  }
+  genreScanCache.set(key, state);
+  return state;
+}
+
+/** Popularity-led order with seeded jitter, so big titles lead but shelves rotate. */
+export function rankByPopularity<T extends { popularity?: number; rating: number }>(items: T[], seed: number): T[] {
+  const rand = seededRandom(seed);
+  return items
+    .map((item) => ({ item, score: Math.log1p(item.popularity ?? 0) + item.rating / 10 + rand() * 1.5 }))
+    .sort((a, b) => b.score - a.score)
+    .map(({ item }) => item);
+}
+
+type HomeData = { hero: MediaCardData | null; heroTrailer: string | null; rows: { title: string; items: MediaCardData[] }[]; vjs: ReturnType<typeof listVjs> };
+const homeCache = new TtlCache<HomeData>(600_000, 2);
+
+export const getHome = createServerFn({ method: "GET" }).handler(async () => {
+  const cached = homeCache.get(String(rotationSeed()));
+  if (cached) return cached;
+  const vjs = listVjs();
+  const seed = rotationSeed();
+  const featuredEntries = getFeaturedLugandaCatalog(14, seed);
+  const vjPicks = new Map(vjs.map((vj) => [vj.name, getRotatingVjPicks(vj.name, 12, seed)]));
+  const lists: [string, Promise<any>, MediaKind | undefined][] = [
+    ...getAllCategories().flatMap((category) => category.source.type === "tmdb-list"
+      ? [[category.title, tmdb(category.source.path), category.source.kind] as [string, Promise<any>, MediaKind | undefined]]
+      : []),
+    ...GENRES.map(([name, id]) => [name, tmdb("/discover/movie", { with_genres: String(id), sort_by: "popularity.desc" }), "movie"] as [string, Promise<any>, MediaKind]),
+  ];
+  const allEntries = getVjCatalog("all", 0, Number.MAX_SAFE_INTEGER).items;
+  const homeEntries = [
+    ...featuredEntries,
+    ...[...vjPicks.values()].flat(),
+  ];
+  const [index, results] = await Promise.all([
+    resolveEntries(homeEntries),
+    Promise.all(lists.map(([, p]) => p.catch(() => ({ results: [] })))),
+  ]);
+  const fromCatalog = (entries: LugandaMovie[]) => {
+    const seen = new Set<number>();
+    return entries.flatMap((entry) => {
+      const card = index.get(catalogKey(entry));
+      if (!card || seen.has(card.id)) return [];
+      seen.add(card.id);
+      return [{ ...card, lugandaVj: entry.vj }];
+    });
+  };
+  const lugandaItems = rankByPopularity(fromCatalog(featuredEntries), seed);
+  const vjResolved = vjs.map((vj) => ({
+    title: vj.name,
+    items: rankByPopularity(fromCatalog(vjPicks.get(vj.name) ?? []), seed + 1),
+  }));
+  const translatedGenres = getAllCategories().flatMap((category) =>
+    category.source.type === "luganda-genre"
+      ? [{ title: category.title, items: rankByPopularity(translatedGenreItems(index, category.source.genreId, allEntries), seed + 2).slice(0, 12) }]
+      : []);
+  const tmdbRows = lists
+    .map(([title, , k], i) => ({ title, items: cards(results[i]?.results ?? [], k) }))
+    .filter((r) => r.items.length);
+  const rows = [
+    ...(lugandaItems.length ? [{ title: "Luganda Translated", items: lugandaItems }] : []),
+    ...vjResolved.filter((r) => r.items.length),
+    ...translatedGenres.filter((r) => r.items.length),
+    ...tmdbRows,
+  ];
+  const trending = tmdbRows.find((r) => r.title === "Trending now")?.items ?? [];
+  const hero = trending.find((m) => m.backdrop) ?? lugandaItems.find((m) => m.backdrop) ?? null;
+  let heroTrailer: string | null = null;
+  if (hero) {
+    try {
+      const v = await tmdb(`/${hero.kind}/${hero.id}/videos`);
+      const vids: any[] = v.results ?? [];
+      heroTrailer = (vids.find((x) => x.site === "YouTube" && x.type === "Trailer") ?? vids.find((x) => x.site === "YouTube"))?.key ?? null;
+    } catch {}
+  }
+  const result = { hero, heroTrailer, rows, vjs };
+  if (rows.length) homeCache.set(String(seed), result);
+  return result;
+});
+
+export const getExplorePage = createServerFn({ method: "GET" })
+  .inputValidator((d) => z.object({ page: z.number().int().min(1).max(500) }).parse(d))
+  .handler(async ({ data }) => {
+    const r = await tmdb("/discover/movie", {
+      sort_by: "popularity.desc",
+      include_adult: "false",
+      "vote_count.gte": "50",
+      page: String(data.page),
+    });
+    const maxPage = Math.min(r.total_pages ?? 1, 500);
+    return {
+      items: cards(r.results ?? [], "movie"),
+      nextPage: data.page < maxPage ? data.page + 1 : null,
+    };
+  });
+
+export const getVjMoviesPage = createServerFn({ method: "GET" })
+  .inputValidator((d) =>
+    z
+      .object({
+        vj: z.string().min(1).max(60),
+        offset: z.number().int().min(0),
+        limit: z.number().int().min(1).max(24).optional(),
+      })
+      .parse(d),
+  )
+  .handler(async ({ data }) => {
+    const limit = data.limit ?? 12;
+    const { items: entries, hasMore, total } = getVjCatalog(data.vj, data.offset, limit);
+    const items = await resolveLugandaBatch(entries);
+    return {
+      items,
+      nextOffset: hasMore ? data.offset + limit : null,
+      total,
+    };
+  });
+
+export const getCategoryPage = createServerFn({ method: "GET" })
+  .inputValidator((d) =>
+    z
+      .object({
+        slug: z.string().min(1).max(80),
+        page: z.number().int().min(1).max(500),
+      })
+      .parse(d),
+  )
+  .handler(async ({ data }) => {
+    const category = getCategoryBySlug(data.slug);
+    if (!category) return null;
+    const { source } = category;
+    if (source.type === "luganda-genre") {
+      const limit = 12;
+      const state = await scanGenreMatches(source.genreId, data.page * limit);
+      const items = state.matches.slice((data.page - 1) * limit, data.page * limit);
+      const hasMore = data.page < 500 && (state.matches.length > data.page * limit || !state.done);
+      return {
+        slug: category.slug,
+        title: category.title,
+        description: category.description,
+        total: state.done ? state.matches.length : null,
+        items,
+        nextPage: hasMore ? data.page + 1 : null,
+      };
+    }
+    if (source.type === "luganda-all" || source.type === "vj") {
+      const limit = 12;
+      const offset = (data.page - 1) * limit;
+      const vjKey = source.type === "luganda-all" ? "all" : source.vj;
+      const { items: entries, hasMore, total } = getVjCatalog(vjKey, offset, limit);
+      const items = await resolveLugandaBatch(entries);
+      return {
+        slug: category.slug,
+        title: category.title,
+        description: category.description,
+        total,
+        items,
+        nextPage: hasMore ? data.page + 1 : null,
+      };
+    }
+    const r =
+      source.type === "tmdb-genre"
+        ? await tmdb("/discover/movie", {
+            with_genres: String(source.genreId),
+            sort_by: "popularity.desc",
+            include_adult: "false",
+            page: String(data.page),
+          })
+        : await tmdb(source.path, { page: String(data.page) });
+    const maxPage = Math.min(r.total_pages ?? 1, 500);
+    const kind = source.type === "tmdb-genre" ? "movie" : source.kind;
+    return {
+      slug: category.slug,
+      title: category.title,
+      description: category.description,
+      total: typeof r.total_results === "number" ? r.total_results : null,
+      items: cards(r.results ?? [], kind),
+      nextPage: data.page < maxPage ? data.page + 1 : null,
+    };
+  });
+
+export const searchMedia = createServerFn({ method: "GET" })
+  .inputValidator((d) => z.object({ q: z.string().max(100) }).parse(d))
+  .handler(async ({ data }) => {
+    if (!data.q.trim()) return [] as MediaCardData[];
+    const r = await tmdb("/search/multi", { query: data.q, include_adult: "false" });
+    return cards(r.results);
+  });
+
+export const getDetail = createServerFn({ method: "GET" })
+  .inputValidator((d) => z.object({ kind: z.enum(["movie", "tv"]), id: z.number().int().positive() }).parse(d))
+  .handler(async ({ data }): Promise<MediaDetail> => {
+    const r = await tmdb(`/${data.kind}/${data.id}`, { append_to_response: "videos,credits,similar" });
+    const base = toCard(r, data.kind);
+    if (!base) throw new Error("Movie or series is unavailable");
+    const vids: any[] = r.videos?.results ?? [];
+    const trailer =
+      vids.find((v) => v.site === "YouTube" && v.type === "Trailer" && v.official) ??
+      vids.find((v) => v.site === "YouTube" && v.type === "Trailer") ??
+      vids.find((v) => v.site === "YouTube");
+    const mins = r.runtime ?? r.episode_run_time?.[0];
+    return {
+      ...base,
+      genres: (r.genres ?? []).map((g: any) => g.name),
+      runtime: data.kind === "tv" ? `${r.number_of_seasons ?? 0} seasons` : mins ? `${Math.floor(mins / 60)}h ${mins % 60}m` : "",
+      tagline: r.tagline ?? "",
+      trailerKey: trailer?.key ?? null,
+      cast: (r.credits?.cast ?? []).slice(0, 12).map((c: any) => ({
+        name: c.name,
+        character: c.character ?? "",
+        photo: c.profile_path ? `${IMG}w185${c.profile_path}` : null,
+      })),
+      similar: cards(r.similar?.results ?? [], data.kind).slice(0, 12),
+    };
+  });
